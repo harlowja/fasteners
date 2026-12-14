@@ -141,12 +141,18 @@ class InterProcessLock:
             raise ValueError("Timeout must be greater than or equal to zero")
         if delay >= max_delay:
             max_delay = delay
+        previous_handle = self.lockfile
         self._do_open()
         watch = _utils.StopWatch(duration=timeout)
         r = _utils.Retry(delay, max_delay,
                          sleep_func=self.sleep_func, watch=watch)
-        with watch:
-            gotten = r(self._try_acquire, blocking, watch)
+        gotten = False
+        try:
+            with watch:
+                gotten = r(self._try_acquire, blocking, watch)
+        finally:
+            if not gotten and self.lockfile is not previous_handle:
+                self._do_close()
         if not gotten:
             return False
         else:
@@ -347,12 +353,18 @@ class InterProcessReaderWriterLock:
             raise ValueError("Timeout must be greater than or equal to zero")
         if delay >= max_delay:
             max_delay = delay
+        previous_handle = self.lockfile
         self._do_open()
         watch = _utils.StopWatch(duration=timeout)
         r = _utils.Retry(delay, max_delay,
                          sleep_func=self.sleep_func, watch=watch)
-        with watch:
-            gotten = r(self._try_acquire, blocking, watch, exclusive)
+        gotten = False
+        try:
+            with watch:
+                gotten = r(self._try_acquire, blocking, watch, exclusive)
+        finally:
+            if not gotten and self.lockfile is not previous_handle:
+                self._do_close()
         if not gotten:
             return False
         else:

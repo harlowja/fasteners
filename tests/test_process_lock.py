@@ -269,6 +269,7 @@ def test_bad_acquire(lock_dir):
     lock = BrokenLock(lock_file, errno.EBUSY)
     with pytest.raises(threading.ThreadError):
         lock.acquire()
+    assert lock.lockfile is None
 
 
 def test_lock_twice(lock_dir):
@@ -284,3 +285,37 @@ def test_lock_twice(lock_dir):
 
     # should release without crashing
     lock.release()
+
+
+def hold_process_lock(lock_file, lock_class, context_method, pipe):
+    lock = lock_class(lock_file)
+    context = lock if context_method is None else getattr(lock, context_method)()
+    with context:
+        pipe.send(None)
+        pipe.recv()
+
+
+@pytest.mark.parametrize('lock_class, context_method, acquire, release', [
+    (pl.InterProcessLock, None, 'acquire', 'release'),
+    (pl.InterProcessReaderWriterLock, 'write_lock',
+     'acquire_write_lock', 'release_write_lock'),
+])
+def test_failed_acquire_closes_handle(
+        lock_dir, lock_class, context_method, acquire, release):
+    lock_file = os.path.join(lock_dir, 'lock')
+    lock = lock_class(lock_file)
+    parent_pipe, child_pipe = multiprocessing.Pipe()
+    child = multiprocessing.Process(
+        target=hold_process_lock,
+        args=(lock_file, lock_class, context_method, child_pipe),
+    )
+    with scoped_child_processes((child,), timeout=5):
+        assert parent_pipe.poll(5), 'Timed out waiting for child to acquire lock'
+        parent_pipe.recv()
+        acquired = getattr(lock, acquire)(blocking=False)
+        parent_pipe.send(None)
+
+    assert not acquired
+    assert lock.lockfile is None
+    assert getattr(lock, acquire)(blocking=False)
+    getattr(lock, release)()
