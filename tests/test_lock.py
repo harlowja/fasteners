@@ -592,3 +592,33 @@ def test_error_when_releasing_read_lock_without_read_lock():
     lock = fasteners.ReaderWriterLock()
     with pytest.raises(RuntimeError):
         lock.release_read_lock()
+
+
+def test_write_lock_context_and_manual_acquire_overlap():
+    # Regression test for #137: balanced manual and context-manager
+    # acquisitions with overlapping lifetimes must keep the reentrant
+    # count, in either order.
+    lock = fasteners.ReaderWriterLock()
+    with lock.write_lock():
+        lock.acquire_write_lock()
+    # The manual acquisition is still held.
+    assert lock.is_writer(check_pending=False)
+    lock.release_write_lock()
+    assert not lock.is_writer(check_pending=False)
+
+    lock.acquire_write_lock()
+    with lock.write_lock():
+        lock.release_write_lock()
+    # Both acquisitions have been released.
+    assert not lock.is_writer(check_pending=False)
+
+
+def test_write_lock_context_tolerates_manual_release():
+    # Like read_lock(), exiting the context after the only acquisition
+    # was released manually must not raise (or mask a body exception).
+    lock = fasteners.ReaderWriterLock()
+    with pytest.raises(ValueError):
+        with lock.write_lock():
+            lock.release_write_lock()
+            raise ValueError("boom")
+    assert not lock.is_writer(check_pending=False)

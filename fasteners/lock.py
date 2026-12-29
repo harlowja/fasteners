@@ -191,10 +191,19 @@ class ReaderWriterLock(object):
                 self._cond.wait()
 
     def _release_write_lock(self, me, raise_on_not_owned=True):
+        # Release one writer entry; only clear ownership (and wake
+        # waiters) when the last entry goes away, so balanced manual
+        # and context-manager acquisitions can overlap in any order.
         with self._cond:
-            self._writer = None
-            self._writer_entries = 0
-            self._cond.notify_all()
+            if self._writer != me:
+                if raise_on_not_owned:
+                    raise RuntimeError(
+                        f"Thread {me} does not own a write lock")
+                return
+            self._writer_entries -= 1
+            if self._writer_entries == 0:
+                self._writer = None
+                self._cond.notify_all()
 
     def acquire_write_lock(self):
         """Acquire a write lock.
@@ -219,12 +228,7 @@ class ReaderWriterLock(object):
             RuntimeError: if the current thread does not own a write lock.
         """
         me = self._current_thread()
-        if self._writer == me:
-            self._writer_entries -= 1
-            if self._writer_entries == 0:
-                self._release_write_lock(me)
-        else:
-            raise RuntimeError(f"Thread {me} does not own a write lock")
+        self._release_write_lock(me)
 
     @contextlib.contextmanager
     def write_lock(self):
@@ -240,16 +244,15 @@ class ReaderWriterLock(object):
         me = self._current_thread()
         if self.is_writer(check_pending=False):
             self._writer_entries += 1
-            try:
-                yield self
-            finally:
-                self._writer_entries -= 1
         else:
             self._acquire_write_lock(me)
-            try:
-                yield self
-            finally:
-                self._release_write_lock(me)
+        try:
+            yield self
+        finally:
+            # Tolerate the entry having been released manually inside
+            # the block, like read_lock() does, so cleanup cannot mask
+            # an exception raised by the body.
+            self._release_write_lock(me, raise_on_not_owned=False)
 
 
 def locked(*args, **kwargs):
